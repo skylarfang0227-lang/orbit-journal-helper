@@ -13,6 +13,7 @@ sealed class Composer {
     readonly bool day,task,editing;
     readonly int[] rect;
     Form form;
+    TextBoxBase fieldInput;
     string value,action="editing";
     int version,scroll;
     volatile bool closed,closing;
@@ -30,7 +31,25 @@ sealed class Composer {
     void Dispatch(bool close){
         if(close)closing=true;
         if(form==null||!form.IsHandleCreated||closed)return;
-        try{form.BeginInvoke((Action)delegate{if(close)form.Close();else form.Activate();});}catch(InvalidOperationException){}
+        try{form.BeginInvoke((Action)delegate{
+            if(form.IsDisposed||closed)return;
+            if(close)form.Close();
+            else FocusInput();
+        });}catch(InvalidOperationException){}
+    }
+    void FocusInput(){
+        if(closed||closing||form.IsDisposed||fieldInput==null||fieldInput.IsDisposed)return;
+        form.ActiveControl=fieldInput;
+        form.Activate();
+        if(GetForegroundWindow()!=form.Handle)SetForegroundWindow(form.Handle);
+        fieldInput.Focus();
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr window);
+    bool HasKeyboard(){
+        return form.Visible && GetForegroundWindow()==form.Handle && fieldInput.Focused;
     }
     public static int Request(string action,string id,string field,bool day,string area,string initial,int seen,out string text){
         text="";
@@ -47,7 +66,10 @@ sealed class Composer {
             var c=current;
             if(c==null||c.key!=id)return 409;
             if(action=="ack"){if(c.closed)current=null;return 204;}
-            if(action=="close"||action=="show"){c.Dispatch(action=="close");return 204;}
+            if(action=="close"||action=="show"){
+                if(action=="show"&&(c.closed||c.closing))return 409;
+                c.Dispatch(action=="close");return 204;
+            }
             if(!c.closed&&c.version==seen)Monitor.Wait(Gate,3500);
             if(!c.closed&&c.version==seen)return 202;
             text=new JavaScriptSerializer{MaxJsonLength=32*1024*1024}.Serialize(new{value=c.value,action=c.action,closed=c.closed,version=c.version,scroll=c.scroll});
@@ -113,7 +135,8 @@ sealed class Composer {
     }
     void Run(){
         try{
-            using(form=new InlineForm()){
+            using(form=new InlineForm())
+            using(var activation=new System.Windows.Forms.Timer{Interval=120}){
                 var screen=Screen.FromPoint(Cursor.Position);
                 var bounds=screen.Bounds;
                 int x=Px(bounds.Width,rect[0]),y=Px(bounds.Height,rect[1]);
@@ -128,6 +151,9 @@ sealed class Composer {
                 form.StartPosition=FormStartPosition.Manual;
                 form.AutoScaleMode=AutoScaleMode.None;
                 form.ShowInTaskbar=false;
+                // An unactivated form can be obscured by the desktop. Keep it
+                // clickable only during the initial, user-requested activation.
+                form.TopMost=true;
                 form.BackColor=bg;form.ForeColor=fg;
                 form.Bounds=new Rectangle(bounds.Left+x,bounds.Top+y,w,h);
                 string outcome=task?"cancel":"save";
@@ -162,6 +188,7 @@ sealed class Composer {
                 input.Text=value;
                 input.TabIndex=0;
                 form.Controls.Add(input);
+                fieldInput=input;
                 form.ActiveControl=input;
                 form.Load+=delegate{
                     // Reassert the physical rectangle after WinForms has created the per-monitor handle.
@@ -180,8 +207,9 @@ sealed class Composer {
                         book.RestoreScroll(Px(bounds.Height,rect[8]));
                     }
                 };
+                bool initialized=false;
                 if(book!=null){
-                    book.TextChanged+=delegate{if(!closed&&!book.Composing)Publish(book.Text,"editing",false);};
+                    book.TextChanged+=delegate{if(initialized&&!closed&&!book.Composing&&book.Text!=value)Publish(book.Text,"editing",false);};
                     book.Committed=delegate{if(!book.IsDisposed&&!closed&&!book.Composing&&book.Text!=value)Publish(book.Text,"editing",false);};
                     book.KeyDown+=delegate(object sender,KeyEventArgs e){
                         if(!book.Composing&&(e.KeyCode==Keys.Escape||(e.KeyCode==Keys.Enter&&e.Control))){
@@ -203,10 +231,36 @@ sealed class Composer {
                     if(book!=null)scroll=(int)Math.Round(book.Offset()*10000.0/bounds.Height);
                     Publish(input.Text,outcome,true);
                 };
+                form.Activated+=delegate{
+                    if(!closing&&!closed&&!input.IsDisposed&&!input.Focused){
+                        form.ActiveControl=input;
+                        input.Focus();
+                    }
+                };
+                int checks=0;
+                activation.Tick+=delegate{
+                    if(closing||closed||form.IsDisposed){activation.Stop();return;}
+                    bool foreground=GetForegroundWindow()==form.Handle;
+                    if(foreground&&!input.Focused)input.Focus();
+                    if(foreground&&form.TopMost)form.TopMost=false;
+                    bool active=HasKeyboard();
+                    if(version==0)Publish(value,active?"ready":"focus",false);
+                    else if(active&&action=="focus")Publish(value,"ready",false);
+                    if(active){activation.Stop();return;}
+                    if(++checks>=100){
+                        activation.Stop();
+                        if(form.TopMost)form.TopMost=false;
+                        if(!form.ContainsFocus||GetForegroundWindow()!=form.Handle)form.Close();
+                    }
+                };
                 form.Shown+=delegate{
                     if(closing){form.Close();return;}
-                    form.Activate();input.Focus();
+                    initialized=true;
+                    FocusInput();
                     if(book!=null)book.RestoreScroll(Px(bounds.Height,rect[8]));
+                    // Control.Focused can be true in a background input queue.
+                    // Do not steal activation back if the user switches apps.
+                    activation.Start();
                 };
                 Application.Run(form);
             }

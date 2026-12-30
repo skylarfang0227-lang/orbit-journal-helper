@@ -123,10 +123,11 @@ partial class OrbitHost {
             string[] lines=header.ToString().Split(new[]{"\r\n"},StringSplitOptions.None);
             if(!Array.Exists(lines, line=>line.Equals("Host: 127.0.0.1:"+Port,StringComparison.OrdinalIgnoreCase))) return;
             string path=lines[0];
+            bool worker=path=="GET /offline.js HTTP/1.1";
             bool home=path=="GET / HTTP/1.1",active=path=="GET /active HTTP/1.1";
             byte[] body;
-            lock(DataLock){body=home?Page:active?Encoding.ASCII.GetBytes(Vault):new byte[0];}
-            string status=home||active?"200 OK":"404 Not Found";
+            lock(DataLock){body=worker?Resource("offline.js"):home?Page:active?Encoding.ASCII.GetBytes(Vault):new byte[0];}
+            string status=home||worker||active?"200 OK":"404 Not Found";
             bool compose=path=="POST /compose HTTP/1.1";
             bool data=path=="POST /read HTTP/1.1"||path=="POST /save HTTP/1.1";
             string revision="";
@@ -152,7 +153,7 @@ partial class OrbitHost {
                 body=Encoding.UTF8.GetBytes(text);
             }
             string head="HTTP/1.1 "+status+"\r\nConnection: close\r\n"+
-                "X-Orbit-Version: "+revision+"\r\nContent-Type: "+((data||compose)?"application/json":active?"text/plain":"text/html")+"; charset=utf-8\r\n"+
+                "X-Orbit-Version: "+revision+"\r\nContent-Type: "+((data||compose)?"application/json":worker?"text/javascript":active?"text/plain":"text/html")+"; charset=utf-8\r\n"+
                 "Content-Length: "+body.Length+"\r\nCache-Control: no-store\r\n"+
                 "Content-Security-Policy: default-src 'self'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n"+
                 "X-Content-Type-Options: nosniff\r\n\r\n";
