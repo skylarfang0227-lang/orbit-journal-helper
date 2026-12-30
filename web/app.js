@@ -44,7 +44,21 @@ function applyTheme(value){
 applyTheme(state.theme)
 const localWeb=location.origin==='http://127.0.0.1:48159'
 const snapshot=()=>JSON.stringify({notes:state.notes,tasks:state.tasks})
-let ready=!localWeb,writing=false,reading=false,conflict=false,delay,retry,last='',noticeTimer
+// An initial read may span a suspend. Never block the entire desktop on disk I/O.
+let ready=!localWeb,writing=false,reading=false,conflict=false,delay,retry,last=snapshot(),noticeTimer
+const pendingRequests=new Map()
+function requestSignal(ms){
+  const controller=new AbortController()
+  const timer=setTimeout(()=>controller.abort(),ms)
+  pendingRequests.set(controller,Date.now()+ms)
+  return {signal:controller.signal,done(){clearTimeout(timer);pendingRequests.delete(controller)}}
+}
+function recoverConnection(){
+  for(const [controller,until] of pendingRequests)if(Date.now()>=until)controller.abort()
+  if(!localWeb||conflict)return
+  if(!ready)connect()
+  else if(state.diskPending)flush()
+}
 function cache(){
   try{localStorage.setItem(STORE,JSON.stringify(state));return true}catch{return false}
 }
@@ -58,7 +72,7 @@ function notice(text){
   if(text)noticeTimer=setTimeout(()=>$('saved').textContent='',1800)
 }
 function save(){
-  const changed=localWeb&&snapshot()!==last
+  const changed=localWeb&&ready&&snapshot()!==last
   if(changed)state.diskPending=true
   if(!cache())warning('本地缓存不可用，请确认文件已保存')
   if(!localWeb||!ready||conflict||(!changed&&!state.diskPending))return
@@ -66,9 +80,11 @@ function save(){
   delay=setTimeout(flush,220)
 }
 async function sendData(path,body){
+  const req=requestSignal(path==='read'?3500:10000)
+  try{
   const response=await fetch('/'+path,{method:'POST',cache:'no-store',credentials:'omit',
     headers:{'X-Orbit-Vault':vault,'X-Orbit-Data':'1','X-Orbit-Version':state.diskVersion||'empty','Content-Type':'application/json'},
-    body,keepalive:!!body&&body.length<15000,signal:AbortSignal.timeout(10000)})
+    body,keepalive:!!body&&body.length<15000,signal:req.signal})
   if(response.status===412){changedFile();throw Error('different file')}
   if(response.status===409){
     conflict=true
@@ -76,11 +92,13 @@ async function sendData(path,body){
     throw Error('conflict')
   }
   if(!response.ok||!response.headers.get('X-Orbit-Version'))throw Error('unavailable')
-  return response
+  const data=path==='read'&&response.status===200?await response.json():null
+  return {status:response.status,version:response.headers.get('X-Orbit-Version'),data}
+  }finally{req.done()}
 }
 function failed(){
   if(conflict)return
-  warning(cache()?'文件暂未更新，已在本机缓存，稍后自动重试':'尚未保存，请勿关闭壁纸')
+  warning(!ready?'正在重连本机服务，计划和手账暂时只读':cache()?'文件暂未更新，已在本机缓存，稍后自动重试':'尚未保存，请勿关闭壁纸')
   clearTimeout(retry)
   retry=setTimeout(()=>ready?flush():connect(),3500)
 }
@@ -90,7 +108,7 @@ async function flush(){
   writing=true
   try{
     const response=await sendData('save',value)
-    state.diskVersion=response.headers.get('X-Orbit-Version')
+    state.diskVersion=response.version
     last=value
     state.diskPending=value!==snapshot()
     if(cache())warning('')
@@ -103,9 +121,9 @@ async function connect(){
   reading=true
   try{
     const response=await sendData('read')
-    const version=response.headers.get('X-Orbit-Version')
+    const version=response.version
     if(response.status===200){
-      const data=await response.json()
+      const data=response.data
       last=JSON.stringify({notes:data.notes,tasks:data.tasks})
       if(!state.diskPending||snapshot()===last){
         state.notes=data.notes;state.tasks=data.tasks;state.diskPending=false
@@ -117,10 +135,11 @@ async function connect(){
     }else state.diskPending=true
     state.diskVersion=version
     ready=true
+    clearTimeout(retry)
     if(cache())warning('')
     refresh()
     await flush()
-  }catch{failed()}finally{reading=false;document.querySelector('.shell').inert=false}
+  }catch{failed()}finally{reading=false}
 }
 window.addEventListener('pagehide',flush)
 document.addEventListener('visibilitychange',()=>{if(document.hidden)flush()})

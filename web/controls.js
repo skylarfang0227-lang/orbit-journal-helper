@@ -2,6 +2,9 @@
 const dialog=$('dialog'),shade=$('shade')
 let draft=null
 const note=$('note')
+if(localWeb && 'serviceWorker' in navigator){
+  navigator.serviceWorker.register('/offline.js').catch(()=>{})
+}
 function updateNotePages(){
   $('notePages').hidden=note.hidden||note.scrollHeight<=note.clientHeight+1
   document.querySelector('[data-act=up]').disabled=note.scrollTop<1
@@ -38,6 +41,27 @@ note.addEventListener('blur',flush)
 // No keyboard hook, global shortcut or clipboard access.
 let editor=null
 const activeDesktop=localWeb
+// Retain only the latest connection states locally, never field values or keys.
+const editStates=[]
+function editStatus(code){
+  if(!activeDesktop||editStates.at(-1)===code)return
+  editStates.push(code)
+  if(editStates.length>16)editStates.shift()
+  try{localStorage.setItem('orbit.editor.status','ORBITSTATUS_'+editStates.join('_')+'_END')}catch{}
+}
+if(activeDesktop){
+  editStatus('boot')
+  window.addEventListener('unhandledrejection',()=>editStatus('rejected'))
+  window.addEventListener('error',e=>editStatus('error'+(e.lineno||0)))
+}
+function canEditRecords(){
+  editStatus(conflict?'conflict':ready?'connected':'waiting')
+  if(conflict)return false
+  if(!localWeb||ready)return true
+  toast('正在连接 Orbit journal Helper，请稍后再试')
+  recoverConnection()
+  return false
+}
 async function finishEditor(){
   const old=editor
   if(!old)return
@@ -45,10 +69,17 @@ async function finishEditor(){
   await old.finished
 }
 async function nativeEdit(target,plan){
+  editStatus(plan?'plan':'note')
   if(editor){
-    if(!plan&&editor.day===selected&&editor.field==='note'){await editor.send('show').catch(()=>{});return}
+    if(!plan&&editor.day===selected&&editor.field==='note'){
+      const current=editor
+      const shown=await current.send('show').catch(()=>null)
+      if(shown?.status===204&&editor===current)return
+      if(editor!==current)return
+    }
     await finishEditor()
   }
+  if(editor||!target.isConnected||!canEditRecords())return
   const field=plan?(plan.original?'edit':'task'):'note'
   const day=plan?plan.day:target.dataset.day
   if(!plan&&(state.covered||day!==selected||document.body.classList.contains('quiet')))return
@@ -60,10 +91,22 @@ async function nativeEdit(target,plan){
     percent(parseFloat(getComputedStyle(target).lineHeight),innerHeight),plan?0:Math.round(10000*target.scrollTop/innerHeight)].join(',')
   const token=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
   let seen=0,finish
-  const send=action=>fetch('/compose',{method:'POST',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(12000),
+  const send=async action=>{
+    const req=requestSignal(action==='open'||action==='poll'?6000:2000)
+    try{
+    const response=await fetch('/compose',{method:'POST',cache:'no-store',credentials:'omit',signal:req.signal,
     body:action==='open'?value:undefined,
     headers:{'X-Orbit-Vault':vault,'X-Orbit-Action':action,'X-Orbit-Key':token,'X-Orbit-Field':field,'X-Orbit-Theme':state.theme,'X-Orbit-Rect':area,'X-Orbit-Seen':String(seen)}})
-  const session=editor={send,day,field,finished:new Promise(resolve=>finish=resolve)}
+    if(response.status===412){changedFile();throw Error('lost')}
+    if(action!=='poll'||response.status>=400)editStatus(action+response.status)
+    return {status:response.status,data:response.status===200?await response.json():null}
+    }finally{req.done()}
+  }
+  const session=editor={send,day,field,plan,width:innerWidth,height:innerHeight,finished:new Promise(resolve=>finish=resolve)}
+  let acknowledged=false
+  const opening=setTimeout(()=>{
+    if(editor===session&&!acknowledged)toast('正在连接 Windows 输入框…',1600)
+  },1500)
   if(!plan){target.readOnly=true;target.classList.add('editing')}
   let action='open',failures=0
   try{
@@ -71,16 +114,22 @@ async function nativeEdit(target,plan){
       let result,data
       try{
         result=await send(action)
-        if(result.status===202){action='poll';failures=0;continue}
+        if(result.status===202){acknowledged=true;action='poll';failures=0;continue}
+        if(result.status===409&&action==='poll')throw Error('lost')
         if(result.status!==200)throw Error('unavailable')
-        data=await result.json()
+        acknowledged=true
+        data=result.data
         action='poll';failures=0
       }catch(err){
-        if(++failures>=3)throw err
+        editStatus(err.name==='AbortError'?'timeout':err.name==='TypeError'?'network':'failed')
+        if(err.message==='lost'||++failures>=3)throw err
         await new Promise(resolve=>setTimeout(resolve,300));continue
       }
       seen=data.version
+      if(['ready','focus','error'].includes(data.action))editStatus(data.action)
+      if(data.closed)editStatus('closed')
       if(data.action==='error')throw Error('native')
+      if(data.action==='focus')toast('再点一下输入区，即可使用系统键盘',3000)
       if(!plan&&data.value!==(state.notes[day]||'')){
         storeNote(day,data.value)
         if(!state.covered&&selected===day){
@@ -102,19 +151,36 @@ async function nativeEdit(target,plan){
       await send('ack').catch(()=>{})
       break
     }
-  }catch{
-    if(plan&&plan.day===selected)mountTask(plan,false)
-    toast('系统输入框暂不可用，已切换到网页输入')
+  }catch(err){
+    send('close').catch(()=>{})
+    if(plan&&plan.day===selected&&target.isConnected)plans()
+    toast(err.message==='native'?'输入框未打开，请再点一次':'输入连接已中断，请确认 Orbit journal Helper 正在运行后重新点击',4500)
   }finally{
+    clearTimeout(opening)
     if(editor===session)editor=null
-    if(!plan){target.readOnly=false;target.classList.remove('editing');target.blur()}
+    if(!plan){target.readOnly=activeDesktop;target.classList.remove('editing');target.blur()}
     finish()
   }
 }
 if(activeDesktop){
-  note.addEventListener('click',()=>nativeEdit(note))
-  window.addEventListener('resize',()=>{if(editor)finishEditor()})
-  window.addEventListener('pagehide',()=>{if(editor)editor.send('close').catch(()=>{})})
+  note.readOnly=true
+  note.addEventListener('click',()=>{if(canEditRecords())nativeEdit(note)})
+  // Wallpaper Engine can repeat resize during activation, without a layout change.
+  let resizeTimer
+  window.addEventListener('resize',()=>{
+    const current=editor
+    if(!current)return
+    editStatus('resize')
+    clearTimeout(resizeTimer)
+    resizeTimer=setTimeout(()=>{
+      if(editor!==current||!innerWidth||!innerHeight)return
+      if(Math.abs(current.width-innerWidth)>2||Math.abs(current.height-innerHeight)>2){
+        editStatus('relayout')
+        finishEditor()
+      }
+    },450)
+  })
+  window.addEventListener('pagehide',()=>{if(editor){editStatus('unload');editor.send('close').catch(()=>{})}})
 }
 
 const btn=(act,content,id='',title='')=>`<button type="button" data-act="${act}" data-id="${esc(id)}" title="${esc(title)}">${content}</button>`
@@ -146,6 +212,12 @@ const dateInput='<div class="field split">日期 <span id="chosen"></span></div>
 async function editTask(id){
   const index=id===''?-1:Number(id),original=state.tasks[selected]?.[index]
   const plan={type:'task',index,original,day:selected}
+  if(editor&&editor.plan?.index===index&&editor.day===selected&&$('inlinePlan')){
+    editStatus('repeat')
+    const previous=editor
+    const shown=await previous.send('show').catch(()=>null)
+    if(shown?.status===204||editor!==previous)return
+  }
   if(editor)await finishEditor()
   if(selected!==plan.day)return
   mountTask(plan,activeDesktop)
@@ -166,6 +238,11 @@ function mountTask(plan,native){
   field.value=plan.original?.name||''
   if(native){
     field.readOnly=true
+    line.addEventListener('click',e=>{
+      if(e.target.closest('[data-inline=cancel]')){editStatus('cancel');finishEditor().then(plans);return}
+      if(!editor)nativeEdit(line,plan)
+      else if(editor.field!=='note')editor.send('show').catch(()=>{})
+    })
     nativeEdit(line,plan)
     return
   }
@@ -281,8 +358,9 @@ document.addEventListener('click',e=>{
   const el=e.target.closest('[data-act]')
   if(!el||el.disabled)return
   const {act,id=''}=el.dataset
+  if(['task','check','erase','clear'].includes(act)&&!canEditRecords())return
   if(act==='task'){editTask(id);return}
-  if(editor&&['quiet','privacy','theme','day','yesterday','tomorrow','prevWeek','nextWeek','today','page','check','record','duration'].includes(act))editor.send('close').catch(()=>{})
+  if(editor&&['quiet','privacy','theme','day','yesterday','tomorrow','prevWeek','nextWeek','today','page','check','record','duration'].includes(act)){editStatus('navigate');editor.send('close').catch(()=>{})}
   switch(act){
     case 'theme':applyTheme(id);save();break
     case 'yesterday':case 'tomorrow':choose(shift(selected,act==='tomorrow'?1:-1));break
@@ -336,14 +414,27 @@ document.addEventListener('click',e=>{
     });break
   }
 })
+let previousTick=Date.now()
+function resumeDesktop(){
+  previousTick=Date.now()
+  recoverConnection()
+  tick()
+  updateNotePages()
+}
 window.wallpaperPropertyListener={
   applyGeneralProperties(props){if(props.fps)sky.fps(props.fps)},
-  setPaused(paused){sky.pause(paused);if(!paused)tick()}
+  setPaused(paused){sky.pause(paused);if(paused)flush();else resumeDesktop()}
 }
-if(localWeb){document.querySelector('.shell').inert=true;connect()}else save()
-refresh();setInterval(tick,500)
-window.addEventListener('pageshow',tick)
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()})
+if(localWeb)connect().then(()=>editStatus(ready?'online':conflict?'conflict':'offline'));else save()
+refresh()
+setInterval(()=>{
+  const now=Date.now()
+  if(now-previousTick>5000||now<previousTick)resumeDesktop()
+  else{previousTick=now;tick()}
+},500)
+for(const event of ['pageshow','online','focus'])window.addEventListener(event,resumeDesktop)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumeDesktop()})
+document.addEventListener('resume',resumeDesktop)
 
 function changedFile(){
   conflict=true
