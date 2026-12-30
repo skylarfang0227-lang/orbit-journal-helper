@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Orbit journal</title>
+  <style>{{CSS}}</style>
+</head>
+<body>
+  <div id="sky" aria-hidden="true"><canvas id="stars"></canvas></div>
+  <div class="shell">
+    <header>
+      <div class="brand">Orbit journal</div>
+      <span class="push"></span>
+      <nav>
+        <div class="themes" role="group" aria-label="配色">
+          <button data-act="theme" data-id="night" title="夜间主题">NIGHT</button>
+          <button data-act="theme" data-id="day" title="日间主题">DAY</button>
+        </div>
+        <button data-act="sound" data-ico="mute" title="开启计时结束提示音"></button>
+        <button data-act="settings" data-ico="settings" title="桌面设置"></button>
+        <button data-act="quiet" data-ico="eye" title="进入简洁模式"></button>
+      </nav>
+    </header>
+    <main>
+      <aside class="left">
+        <section class="plans">
+          <h2><span id="planTitle">今日计划</span><span class="push"></span><small id="count"></small><button title="添加计划" data-act="task" data-ico="plus"></button></h2>
+          <div id="progress"></div>
+          <div id="tasks"></div>
+        </section>
+      </aside>
+      <article>
+        <div class="clock">
+          <div id="time" role="timer"></div>
+          <div class="dateNav">
+            <button data-act="yesterday" data-ico="left" title="前一天"></button>
+            <button data-act="today" id="date" title="回到今天"></button>
+            <button data-act="tomorrow" data-ico="right" title="后一天"></button>
+          </div>
+          <button data-act="today" id="returnToday" hidden>回到今天</button>
+        </div>
+        <div class="calendarRow" aria-label="周历">
+          <button data-act="prevWeek" title="上一周" data-ico="left"></button>
+          <div id="week"></div>
+          <button data-act="nextWeek" title="下一周" data-ico="right"></button>
+        </div>
+        <div class="system" aria-hidden="true">
+          <div class="aura"></div>
+          <div id="orbitBack"></div>
+          <img src="data:image/webp;base64,{{MOON}}" alt="">
+          <div id="orbitFront"></div>
+        </div>
+        <button title="暂停计时" id="live" data-act="toggle" hidden></button>
+      </article>
+      <div class="columns">
+        <section>
+          <h2>番茄钟<span class="push"></span><button data-act="duration" title="计时设置" data-ico="sliders"></button></h2>
+          <div class="modes"><button data-act="mode" data-id="0">专注</button><button data-act="mode" data-id="1">短休息</button><button data-act="mode" data-id="2">长休息</button></div>
+          <div class="timer"><span id="digits"></span><button data-act="toggle" id="play" title="开始"></button><button data-act="reset" title="重置计时" data-ico="reset"></button></div>
+        </section>
+        <section class="stats">
+          <h2>学习统计<span class="push"></span><button data-act="record" title="补记学习时间" data-ico="plus"></button></h2>
+          <div id="totals"></div>
+          <div id="chart"></div>
+        </section>
+      </div>
+      <aside class="right">
+        <section class="journal">
+          <h2><span id="noteTitle">我愿停止思考</span><span class="push"></span>
+            <button data-act="privacy" data-ico="eye" title="隐藏手账内容"></button>
+          </h2>
+          <textarea id="note" aria-labelledby="noteTitle" spellcheck="false"></textarea>
+          <div class="noteFoot"><span id="saved" role="status"></span><span class="push"></span>
+            <div id="notePages" hidden><button data-act="up" title="向上翻页" data-ico="left"></button><button data-act="down" title="向下翻页" data-ico="right"></button></div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+  <div id="shade" hidden>
+    <form id="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"></form>
+  </div>
+  <div id="toast" role="status" hidden></div>
+  <div id="storage" hidden>存储不可用，关闭后更改将丢失</div>
+<script>{{JS}}</script></body>
+</html>
